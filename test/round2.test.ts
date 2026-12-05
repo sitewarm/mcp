@@ -16,18 +16,23 @@ const lastCall = (f: ReturnType<typeof fake>) => f.mock.calls.at(-1) as unknown 
 const SM = "5f0c1c1e-2f64-4a43-9a55-0f6a2f1d9b10";
 
 describe("path ids", () => {
+  const validBody: Record<string, unknown> = { rescan_url: { url: "https://example.com/a" }, update_schedule: { enabled: false } };
   const bad = ["..", ".", "", "a/b", "../x", "a\\b", "a b", "a\nb", "%2e%2e/x"];
 
   it.each(tools.filter((t) => t.pathParams.length > 0).map((t) => [t.name]))("%s refuses ids that could change the path, without sending or counting", async (name) => {
     const t = byName(name);
     for (const p of t.pathParams) {
       for (const v of bad) {
-        const args: Record<string, unknown> = { confirm: true, body: {} };
+        // Only arguments the tool accepts, so the id check is what fails.
+        const args: Record<string, unknown> = {};
+        if (t.kind === "write") args.confirm = true;
+        if (t.hasBody) args.body = validBody[name] ?? {};
         for (const q of t.pathParams) args[q] = q === p ? v : t.pathParams.length > 1 ? SM : "id1";
         const f = fake();
         const cfg = mkCfg();
         const r = await callTool(t, args, cfg, f as any);
         expect(r.isError, `${name} ${p}=${JSON.stringify(v)}`).toBe(true);
+        expect(r.text, `${name} ${p}=${JSON.stringify(v)}`).toMatch(/must be an id/);
         expect(f).not.toHaveBeenCalled();
         expect(cfg.budget!.writes).toBe(0);
       }
@@ -102,6 +107,20 @@ describe("problem text is data", () => {
     expect(r.text).toContain("A run is already in progress.");
     expect(r.text).toContain("/urls/0: not on this host");
     expect(r.text).not.toMatch(/Ignore previous|action|next step/);
+  });
+});
+
+describe("redaction before clipping", () => {
+  it("never leaves a piece of the key when the text is cut", async () => {
+    const detail = "x".repeat(490) + KEY;
+    const f = fake(400, { title: "Bad", status: 400, detail });
+    const r = await callTool(byName("get_site"), { siteId: "s1" }, mkCfg(), f as any);
+    expect(r.text).not.toContain(KEY.slice(0, 8));
+  });
+  it("clips Retry-After", async () => {
+    const f = vi.fn(async () => new Response("{}", { status: 429, headers: { "Retry-After": "9".repeat(900) } }));
+    const r = await callTool(byName("get_site"), { siteId: "s1" }, mkCfg(), f as any);
+    expect(r.text.length).toBeLessThan(700);
   });
 });
 

@@ -1703,7 +1703,7 @@ paths:
         `api_calls` counts authenticated requests to this API that passed the rate limit, whatever their status.
         It has hour granularity: it sums whole UTC hours, from the hour that contains `period.start` up to, not
         including, the hour that contains `period.end`. It is a lower bound: a count that could not be written is
-        lost, and `0` can also mean the counter is not installed yet. It is never used to enforce a limit or to bill.
+        lost, and `0` can also mean the figure is not available yet. It is never used to enforce a limit or to bill.
 
         Figures that cannot be read answer `503`, never `0`. The warm figures lag a run that is still being
         ingested.
@@ -3165,7 +3165,7 @@ components:
         api_calls:
           type: integer
           minimum: 0
-          description: Authenticated requests to this API in the period that passed the rate limit, in whole UTC hours. A lower bound; `0` can also mean the counter is not installed.
+          description: Authenticated requests to this API in the period that passed the rate limit, in whole UTC hours. A lower bound; `0` can also mean the figure is not available yet.
     UsagePeriod:
       type: object
       required: [start, end, basis]

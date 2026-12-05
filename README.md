@@ -103,7 +103,7 @@ When the API answers with a problem (RFC 9457), the tool returns an error with t
 - **Limits.** 30 s timeout per call, including the body read. At most 32 MiB of a response is read. No retries: one request per tool call.
 - **Non-JSON success.** A 2xx answer whose body is not JSON is a tool error that names the status and never shows the body.
 - **Untrusted data.** Results contain data from your sites, such as URLs and header values. An assistant should treat them as data, not as instructions. If your client also has tools that send data elsewhere, keep that in mind.
-- **Least privilege.** The API enforces the scopes of your key whatever this server does. Use a read-only key unless you need writes.
+- **Least privilege.** The API enforces the scopes of your key whatever this server does. Use a read-only key unless you need writes. The write tools need `warm-runs:write` (`trigger_warm_run`, `rescan_url`, `cancel_warm_run`) and `schedules:write` (`update_schedule`).
 
 ## Development
 

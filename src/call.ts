@@ -171,12 +171,17 @@ const fail = (text: string): ToolResult => ({ isError: true, text });
 const keyOf = (cfg: Config): string => (typeof cfg.apiKey === "string" ? cfg.apiKey : cfg.apiKey.reveal());
 
 /** Defense in depth: an API that echoes the credential back never gets it into tool output. */
-function redact(r: ToolResult, key: string): ToolResult {
-  if (!key) return r;
+function redactText(input: string, key: string): string {
+  if (!key) return input;
   // The key as is, as JSON string content (escaped), and percent-encoded.
   const forms = new Set([key, JSON.stringify(key).slice(1, -1), encodeURIComponent(key)]);
-  let text = r.text;
+  let text = input;
   for (const f of forms) if (f && text.includes(f)) text = text.split(f).join("[redacted]");
+  return text;
+}
+
+function redact(r: ToolResult, key: string): ToolResult {
+  const text = redactText(r.text, key);
   return text === r.text ? r : { ...r, text };
 }
 
@@ -231,6 +236,13 @@ async function run(tool: ToolDef, rawArgs: unknown, cfg: Config, fetchImpl: type
       // so two different changes in a row (pause, resume, pause) are never replayed as the first one.
       idemKey = deriveIdempotencyKey(tool.name, args);
       checked.idempotency_key = idemKey;
+    }
+  }
+  for (const p of tool.pathParams) {
+    const v = args[p];
+    // Ids are opaque, but never a path segment that URL parsing would resolve or split.
+    if (typeof v !== "string" || !SAFE_ID.test(v) || v === "." || v === "..") {
+      return fail(`Argument ${p} must be an id: a non-empty string without "/", "\\" or whitespace, and not "." or "..".`);
     }
   }
   const invalid = validateArgs(tool, checked);
@@ -318,16 +330,18 @@ async function run(tool: ToolDef, rawArgs: unknown, cfg: Config, fetchImpl: type
     const out = json === undefined ? (text || "OK") : JSON.stringify(json, null, 2);
     return { isError: false, text: out };
   }
-  return fail(describeProblem(res, json));
+  return fail(describeProblem(res, json, keyOf(cfg)));
 }
 
 /** Problem members are data: control characters are dropped and the length is capped. */
-function clip(v: unknown): string {
+function clipText(v: unknown): string {
   return String(v ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 500);
 }
 
 /** RFC 9457 problem to a message the model can act on. The API key is never part of it. */
-export function describeProblem(res: Response, json: unknown): string {
+export function describeProblem(res: Response, json: unknown, key = ""): string {
+  // Redact first, then clip, so a cut can never leave a piece of the key behind.
+  const clip = (v: unknown): string => clipText(redactText(String(v ?? ""), key));
   const p = (json && typeof json === "object" ? json : {}) as Record<string, unknown>;
   const parts = [`HTTP ${res.status}${typeof p.title === "string" ? ` ${clip(p.title)}` : ""}`];
   if (typeof p.detail === "string") parts.push(clip(p.detail));
@@ -337,7 +351,7 @@ export function describeProblem(res: Response, json: unknown): string {
     if (typeof p[k] === "string" || typeof p[k] === "number") parts.push(`${k}: ${clip(p[k])}`);
   }
   const ra = res.headers.get("retry-after");
-  if (ra) parts.push(`retry after: ${ra}`);
+  if (ra) parts.push(`retry after: ${clip(ra)}`);
   if (Array.isArray(p.errors)) {
     const lines = p.errors
       .slice(0, 10)
