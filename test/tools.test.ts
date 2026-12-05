@@ -58,16 +58,16 @@ describe("contract: every operationId of the spec is a tool or is excluded", () 
       ],
     );
     expect(tools.filter((t) => t.kind === "write").map((t) => t.name)).toEqual([
-      "cancel_warm_run", "create_schedule", "delete_schedule", "rescan_url", "trigger_warm_run", "update_schedule",
+      "cancel_warm_run", "rescan_url", "trigger_warm_run", "update_schedule",
     ]);
   });
 });
 
 describe("annotations", () => {
-  it("marks reads read-only and only delete_schedule destructive", () => {
+  it("marks reads read-only and no write destructive (delete_schedule is not a tool)", () => {
     for (const t of tools) {
       expect(t.annotations.readOnlyHint).toBe(t.kind === "read");
-      expect(t.annotations.destructiveHint).toBe(t.name === "delete_schedule");
+      expect(t.annotations.destructiveHint).toBe(false);
     }
   });
 });
@@ -101,14 +101,8 @@ const cases: Array<{ tool: string; args: Record<string, unknown>; method: string
     args: { siteId: "s1", confirm: true, idempotency_key: "rs-1", body: { url: "https://example.com/pricing" } },
     method: "POST", path: "/sites/s1/url-rescans", idem: true, body: { url: "https://example.com/pricing" },
   },
-  { tool: "cancel_warm_run", args: { runId: "r1", confirm: true }, method: "POST", path: "/warm-runs/r1/cancel", idem: true },
-  {
-    tool: "create_schedule",
-    args: { siteId: "s1", confirm: true, body: { cadence: { unit: "hour", every: 6 }, source: { type: "sitemap", sitemap_id: SM } } },
-    method: "POST", path: "/sites/s1/schedules", idem: true, body: { cadence: { unit: "hour", every: 6 }, source: { type: "sitemap", sitemap_id: SM } },
-  },
-  { tool: "update_schedule", args: { scheduleId: "sc1", confirm: true, body: { enabled: false } }, method: "PATCH", path: "/schedules/sc1", idem: true, body: { enabled: false } },
-  { tool: "delete_schedule", args: { scheduleId: "sc1", confirm: true }, method: "DELETE", path: "/schedules/sc1", idem: false },
+  { tool: "cancel_warm_run", args: { runId: "r1", confirm: true }, method: "POST", path: "/warm-runs/r1/cancel", idem: false },
+  { tool: "update_schedule", args: { scheduleId: "sc1", confirm: true, body: { enabled: false } }, method: "PATCH", path: "/schedules/sc1", idem: false, body: { enabled: false } },
 ];
 
 describe("request shape per tool", () => {
@@ -135,7 +129,7 @@ describe("request shape per tool", () => {
       expect(init.body).toBeUndefined();
     }
     const hasIdem = "Idempotency-Key" in init.headers;
-    expect(hasIdem).toBe(byName(c.tool).idempotency !== "none");
+    expect(hasIdem).toBe(c.idem ?? false);
     if (c.args.idempotency_key) expect(init.headers["Idempotency-Key"]).toBe(c.args.idempotency_key);
     expect(init.body === undefined || !String(init.body).includes(KEY)).toBe(true);
   });
@@ -153,8 +147,11 @@ describe("input validation against the spec", () => {
     ["rescan_url", "extra member in the body", { siteId: "s1", confirm: true, body: { url: "https://example.com/a", extra: 1 } }, /extra/],
     ["rescan_url", "missing url", { siteId: "s1", confirm: true, body: {} }, /url/],
     ["rescan_url", "missing body", { siteId: "s1", confirm: true }, /body/],
-    ["create_schedule", "cadence unit outside the enum", { siteId: "s1", confirm: true, body: { cadence: { unit: "week", every: 1 }, source: { type: "sitemap", sitemap_id: SM } } }, /unit|one of/],
-    ["create_schedule", "cadence every of zero", { siteId: "s1", confirm: true, body: { cadence: { unit: "hour", every: 0 }, source: { type: "sitemap", sitemap_id: SM } } }, /every/],
+    ["update_schedule", "cadence unit outside the enum", { scheduleId: "sc1", confirm: true, body: { cadence: { unit: "week", every: 1 } } }, /unit|one of/],
+    ["update_schedule", "cadence every of zero", { scheduleId: "sc1", confirm: true, body: { cadence: { unit: "hour", every: 0 } } }, /every/],
+    ["trigger_warm_run", "an idempotency key with a space", { siteId: "s1", confirm: true, idempotency_key: "a b" }, /idempotency_key/],
+    ["trigger_warm_run", "an idempotency key with a non-ASCII character", { siteId: "s1", confirm: true, idempotency_key: "ké" }, /idempotency_key/],
+    ["cancel_warm_run", "an idempotency key with a newline", { runId: "r1", confirm: true, idempotency_key: "a\nb" }, /idempotency_key/],
     ["update_schedule", "enabled that is not a boolean", { scheduleId: "sc1", confirm: true, body: { enabled: "no" } }, /enabled/],
     ["cancel_warm_run", "confirm that is false", { runId: "r1", confirm: false }, /confirm/],
     ["trigger_warm_run", "an idempotency key over 255 characters", { siteId: "s1", confirm: true, idempotency_key: "k".repeat(256) }, /idempotency_key/],

@@ -92,6 +92,9 @@ export function configFromEnv(env: Record<string, string | undefined>): Config {
   const local = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
   if (u.protocol !== "https:" && !(u.protocol === "http:" && local)) throw new Error("SITEWARM_API_URL must be https.");
   if (u.username || u.password) throw new Error("SITEWARM_API_URL must not contain credentials.");
+  if (u.search || u.hash || baseUrl.includes("?") || baseUrl.includes("#")) {
+    throw new Error("SITEWARM_API_URL must not contain a query string or a fragment.");
+  }
   return {
     baseUrl: baseUrl.replace(/\/+$/, ""),
     apiKey: new Secret(apiKey),
@@ -160,13 +163,21 @@ function sortKeys(v: unknown): unknown {
   return v;
 }
 
+/** Path ids: no slash, backslash, whitespace or control character. "." and ".." are refused separately. */
+const SAFE_ID = /^[^/\\\s\x00-\x1f\x7f]{1,255}$/;
+
 const fail = (text: string): ToolResult => ({ isError: true, text });
 
 const keyOf = (cfg: Config): string => (typeof cfg.apiKey === "string" ? cfg.apiKey : cfg.apiKey.reveal());
 
 /** Defense in depth: an API that echoes the credential back never gets it into tool output. */
 function redact(r: ToolResult, key: string): ToolResult {
-  return key && r.text.includes(key) ? { ...r, text: r.text.split(key).join("[redacted]") } : r;
+  if (!key) return r;
+  // The key as is, as JSON string content (escaped), and percent-encoded.
+  const forms = new Set([key, JSON.stringify(key).slice(1, -1), encodeURIComponent(key)]);
+  let text = r.text;
+  for (const f of forms) if (f && text.includes(f)) text = text.split(f).join("[redacted]");
+  return text === r.text ? r : { ...r, text };
 }
 
 export async function callTool(
@@ -212,8 +223,15 @@ async function run(tool: ToolDef, rawArgs: unknown, cfg: Config, fetchImpl: type
   let idemKey: string | undefined;
   if (tool.idempotency !== "none") {
     const given = args.idempotency_key;
-    idemKey = typeof given === "string" && given ? given : deriveIdempotencyKey(tool.name, args);
-    checked.idempotency_key = idemKey;
+    if (given !== undefined && given !== null) {
+      idemKey = typeof given === "string" ? given : undefined; // a non-string fails validation below
+      checked.idempotency_key = given;
+    } else if (tool.idempotency === "required") {
+      // Derived only where the spec requires the header (a warm run or a re-scan). Elsewhere none is sent,
+      // so two different changes in a row (pause, resume, pause) are never replayed as the first one.
+      idemKey = deriveIdempotencyKey(tool.name, args);
+      checked.idempotency_key = idemKey;
+    }
   }
   const invalid = validateArgs(tool, checked);
   if (invalid) return fail(invalid);
@@ -221,10 +239,15 @@ async function run(tool: ToolDef, rawArgs: unknown, cfg: Config, fetchImpl: type
   let path = tool.path;
   for (const p of tool.pathParams) {
     const v = args[p];
-    if (typeof v !== "string" && typeof v !== "number") return fail(`Argument ${p} must be a string.`);
-    path = path.replace(`{${p}}`, encodeURIComponent(String(v)));
+    // Ids are opaque, but never a path segment that URL parsing would resolve or split.
+    if (typeof v !== "string" || !SAFE_ID.test(v) || v === "." || v === "..") {
+      return fail(`Argument ${p} must be an id: a non-empty string without "/", "\\" or whitespace, and not "." or "..".`);
+    }
+    path = path.replace(`{${p}}`, encodeURIComponent(v));
   }
   const url = new URL(cfg.baseUrl + path);
+  const basePath = new URL(cfg.baseUrl).pathname.replace(/\/+$/, "");
+  if (!url.pathname.startsWith(`${basePath}/`) && url.pathname !== basePath) return fail("The request path is not valid.");
   for (const q of tool.queryParams) {
     const v = args[q];
     if (v === undefined || v === null || (q === "limit" && v === 0)) continue;
@@ -298,19 +321,29 @@ async function run(tool: ToolDef, rawArgs: unknown, cfg: Config, fetchImpl: type
   return fail(describeProblem(res, json));
 }
 
+/** Problem members are data: control characters are dropped and the length is capped. */
+function clip(v: unknown): string {
+  return String(v ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 500);
+}
+
 /** RFC 9457 problem to a message the model can act on. The API key is never part of it. */
 export function describeProblem(res: Response, json: unknown): string {
   const p = (json && typeof json === "object" ? json : {}) as Record<string, unknown>;
-  const parts = [`HTTP ${res.status}${typeof p.title === "string" ? ` ${p.title}` : ""}`];
-  if (typeof p.detail === "string") parts.push(p.detail);
-  if (typeof p.code === "string") parts.push(`code: ${p.code}`);
-  if (typeof p.type === "string") parts.push(`type: ${p.type}`);
+  const parts = [`HTTP ${res.status}${typeof p.title === "string" ? ` ${clip(p.title)}` : ""}`];
+  if (typeof p.detail === "string") parts.push(clip(p.detail));
+  if (typeof p.code === "string") parts.push(`code: ${clip(p.code)}`);
+  if (typeof p.type === "string") parts.push(`type: ${clip(p.type)}`);
   for (const k of ["limit", "current", "max", "scope", "daily_limit", "resets_at"]) {
-    if (typeof p[k] === "string" || typeof p[k] === "number") parts.push(`${k}: ${p[k]}`);
+    if (typeof p[k] === "string" || typeof p[k] === "number") parts.push(`${k}: ${clip(p[k])}`);
   }
-  if (typeof p.action === "string") parts.push(`next step: ${p.action}`);
   const ra = res.headers.get("retry-after");
   if (ra) parts.push(`retry after: ${ra}`);
-  if (Array.isArray(p.errors)) parts.push(`errors: ${JSON.stringify(p.errors).slice(0, 1000)}`);
+  if (Array.isArray(p.errors)) {
+    const lines = p.errors
+      .slice(0, 10)
+      .map((e) => (e && typeof e === "object" ? `${clip((e as Record<string, unknown>).pointer)}: ${clip((e as Record<string, unknown>).detail)}` : ""))
+      .filter(Boolean);
+    if (lines.length) parts.push(`errors:\n${lines.join("\n")}`);
+  }
   return parts.join("\n");
 }

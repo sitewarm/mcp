@@ -8,11 +8,11 @@ This package runs on your machine. It talks to the sitewarm API over HTTPS with 
 
 ## Install and configure
 
-Create an API key in sitewarm with only the scopes you need. For read-only use, give it only the `:read` scopes (`sites:read`, `warm-runs:read`, `cache-reports:read`, `schedules:read`).
+Create an API key in sitewarm with only the scopes you need. For read-only use, give it only the `:read` scopes (`sites:read`, `warm-runs:read`, `cache-reports:read`, `schedules:read`, and `api-keys:read` if you want `list_api_keys` and `get_api_key`).
 
 | Variable | Meaning |
 | --- | --- |
-| `SITEWARM_API_URL` | Required. The base URL of the API, including the version path (for example `https://<api host>/api/v1`). https only; http only for localhost. There is no default host. |
+| `SITEWARM_API_URL` | Required. The base URL of the API, including the version path (for example `https://<api host>/api/v1`). https only; http only for localhost. No credentials, query string or fragment. There is no default host. |
 | `SITEWARM_API_KEY` | Required. Sent as `Authorization: Bearer`. Never logged, never in tool output or errors. |
 | `SITEWARM_MCP_WRITE` | Optional. Set to `1` to list and allow write tools. Anything else, or unset: read tools only. |
 
@@ -77,21 +77,19 @@ Every tool checks its arguments against the schema of the spec before it sends a
 | `trigger_warm_run` | Start a warm run for a verified site |
 | `rescan_url` | Re-scan one page that an earlier run already saw |
 | `cancel_warm_run` | Ask a run to stop |
-| `create_schedule` | Create a recurring warm schedule |
-| `update_schedule` | Change a schedule. `enabled: false` pauses it and `enabled: true` resumes it |
-| `delete_schedule` | Delete a schedule (marked destructive) |
+| `update_schedule` | Pause (`enabled: false`) or resume (`enabled: true`) the schedule of a site. Only `enabled` can be changed |
 
-**Not exposed:** creating or revoking API keys, webhooks, and creating, changing or deleting sites, sitemaps and URL sets. Credentials, outbound data paths and site setup are for people to do in the panel or with the API directly.
+**Not exposed:** creating or revoking API keys, webhooks, and creating, changing or deleting sites, sitemaps and URL sets. Creating and deleting schedules is not available in API v1, so there are no tools for it. Credentials, outbound data paths and site setup are for people to do in the panel or with the API directly.
 
 ## Write opt-in, confirmation and caps
 
 Write tools are off by default. When you turn them on, three controls apply:
 
 1. **Opt-in.** Without `SITEWARM_MCP_WRITE=1` no write tool is listed, and a call to one is refused before any request is made.
-2. **Confirmation.** Every write tool requires `confirm: true`. Without it the call is refused before any request, and the message tells the assistant to ask you first. Tool annotations mark writes as not read-only (and `delete_schedule` as destructive), so clients can prompt as well.
+2. **Confirmation.** Every write tool requires `confirm: true`. Without it the call is refused before any request, and the message tells the assistant to ask you first. Be clear about what this is: the model fills in `confirm` itself, so it is a speed bump and not a human approval. The real controls are the opt-in and the caps, plus your client's own tool approval prompts (tool annotations mark writes as not read-only so clients can prompt). Asking you through MCP elicitation may come later.
 3. **Session caps.** One server process is one session. It sends at most **5 write calls** in total, and at most **3** of those can be `rescan_url`. A call over a cap is refused without a request, and the message tells the assistant to report it. To start a new session, restart the server; that is your decision, not the assistant's. A write is counted when it is sent, whatever the answer, because a request that timed out may still have started work. Calls refused before sending are not counted. Reads are never limited by these caps.
 
-Writes send real traffic to your site and its CDN and use your plan's quota. `trigger_warm_run` and `rescan_url` take an `idempotency_key`. If the assistant leaves it out, a key derived from the arguments is used for 10 minutes, so an accidental repeat does not start a second run.
+Writes send real traffic to your site and its CDN and use your plan's quota. `trigger_warm_run` and `rescan_url` take an `idempotency_key`. If the assistant leaves it out, a key derived from the arguments is used for 10 minutes, so an accidental repeat does not start a second run. Other write tools send an `Idempotency-Key` only when you pass one.
 
 ## Errors
 

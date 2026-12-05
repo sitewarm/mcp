@@ -70,6 +70,11 @@ describe("config", () => {
     expect(() => configFromEnv({ ...ok, SITEWARM_API_URL: "http://localhost:8080/v1" })).not.toThrow();
     expect(() => configFromEnv({ ...ok, SITEWARM_API_URL: "https://u:p@api.example.test" })).toThrow(/credentials/);
   });
+  it("rejects a query string, a fragment and credentials in the URL", () => {
+    for (const u of ["https://api.example.test/v1?x=1", "https://api.example.test/v1#f", "https://api.example.test/v1?", "https://u@api.example.test/v1"]) {
+      expect(() => configFromEnv({ ...ok, SITEWARM_API_URL: u }), u).toThrow();
+    }
+  });
   it("writes are off unless SITEWARM_MCP_WRITE=1", () => {
     expect(configFromEnv(ok).writes).toBe(false);
     expect(configFromEnv({ ...ok, SITEWARM_MCP_WRITE: "true" }).writes).toBe(false);
@@ -85,10 +90,10 @@ describe("callTool", () => {
     const f = vi.fn(async () => json(200, { id: "s1" }));
     const t = byName("get_site");
     const pathParam = t.pathParams[0]!;
-    const r = await callTool(t, { [pathParam]: "a/b" }, cfg, f as any);
+    const r = await callTool(t, { [pathParam]: "a%b" }, cfg, f as any);
     expect(r.isError).toBe(false);
     const [url, init] = f.mock.calls[0] as unknown as [URL, RequestInit];
-    expect(url.pathname).toContain("a%2Fb");
+    expect(url.pathname).toContain("a%25b");
     expect((init.headers as any).Authorization).toBe("Bearer swk_secret");
     expect(init.redirect).toBe("error");
     expect(init.method).toBe("GET");
@@ -143,7 +148,8 @@ describe("callTool", () => {
     expect(r.isError).toBe(true);
     expect(r.text).toContain("HTTP 429");
     expect(r.text).toContain("quota-exceeded");
-    expect(r.text).toContain("next step: Wait or upgrade");
+    expect(r.text).not.toContain("Wait or upgrade");
+    expect(r.text).not.toMatch(/next step/);
     expect(r.text).toContain("retry after: 30");
     expect(r.text).not.toContain("swk_secret");
   });

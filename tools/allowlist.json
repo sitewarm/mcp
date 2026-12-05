@@ -84,17 +84,6 @@
     "kind": "write",
     "description": "WRITE: ask a running warm run to stop. Cancelling is asynchronous; poll get_warm_run. Requests already sent still count against quota. Counts toward the session write limit."
   },
-  "createSchedule": {
-    "tool": "create_schedule",
-    "kind": "write",
-    "description": "WRITE: create a recurring warm schedule for a site. Every scheduled run sends real requests to the site and consumes quota. Counts toward the session write limit."
-  },
-  "deleteSchedule": {
-    "tool": "delete_schedule",
-    "kind": "write",
-    "destructive": true,
-    "description": "WRITE: delete a warm schedule. This cannot be undone. Counts toward the session write limit."
-  },
   "rescanUrl": {
     "tool": "rescan_url",
     "kind": "write",
@@ -108,6 +97,6 @@
   "updateSchedule": {
     "tool": "update_schedule",
     "kind": "write",
-    "description": "WRITE: change a warm schedule. Set enabled to false to pause it or true to resume it. Cadence and source changes may be refused by the API. Counts toward the session write limit."
+    "description": "WRITE: pause or resume the warm schedule of a site: enabled false pauses it, true resumes it. Only enabled can be changed; a key cannot resume a pause made in the panel or by sitewarm. Counts toward the session write limit."
   }
 }

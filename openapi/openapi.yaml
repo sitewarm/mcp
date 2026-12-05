@@ -895,8 +895,7 @@ paths:
       description: |
         Asks the vantage points to stop. Answers `202` (the stop is asynchronous): a `queued` or
         `running` run becomes `canceled` at once, which is its final state, and a worker that is still
-        fetching URLs learns of it on its next heartbeat or write, within one lease TTL (60 seconds by
-        default). Results written before the cancel stay; none are written after it, so a `canceled`
+        fetching URLs stops shortly afterwards (within about a minute). Results written before the cancel stay; none are written after it, so a `canceled`
         run holds partial results and has no `outcome`. A cancelled run carries the observations
         recorded before the cancel; URLs not reached have no record. A later version will report how
         many URLs were observed and how many were requested (an upper bound for sitemap runs); these
@@ -1216,9 +1215,9 @@ paths:
         current one is refused with `422` `quota-exceeded` (`limit: cadence`), and `source` and `options` are not
         accepted (`422`). A key resumes only a pause that an API key placed: a pause made in the panel by a person,
         a pause by sitewarm support and the pause sitewarm set after repeated robots.txt refusals are all refused
-        (`409` `conflict`; resume them in the panel), and a refused attempt is recorded in the audit log. Asking to
+        (`409` `conflict`; resume them in the panel). Asking to
         resume a schedule that is already running answers `200` with it unchanged. A resume of a paused schedule
-        answers `503` while scheduled scans are switched off. `Idempotency-Key` is optional: a replay of the
+        answers `503` while scheduled scans are not available. `Idempotency-Key` is optional: a replay of the
         same body returns the first answer; a pause or resume is also safe to repeat without it.
       tags: [Schedules]
       security:
@@ -1568,7 +1567,7 @@ paths:
         ones count); beyond that the answer is `429` `rate-limited` with `Retry-After`. If the key
         is revoked afterwards, replaying the recorded request answers `409` `conflict`, never a `201`.
 
-        This operation is off unless the service has enabled it; while it is off it answers `404` like an
+        This operation may not be available yet; when it is not, it answers `404` like an
         operation that does not exist. The first key of an organization is created in the panel.
       tags: [API keys]
       security:
@@ -1622,8 +1621,8 @@ paths:
       description: |
         Returns the key's metadata. The secret is never returned. A revoked key, a key of another
         organization and an id that does not exist all answer the same `404`. An expired key is returned
-        with its `expires_at`. While the operation is off it answers `404` for every id; that `404` is
-        answered before authentication and carries no `RateLimit-*` headers.
+        with its `expires_at`. When the operation is not available it answers `404` for every id, without
+        `RateLimit-*` headers.
       tags: [API keys]
       security:
         - ApiKey: [api-keys:read]
@@ -2061,7 +2060,7 @@ components:
     ServiceUnavailable:
       description: |
         The service cannot start this kind of run right now (`service-unavailable`), for example runs from a URL set
-        during a maintenance step, or a schedule resume while scheduled scans are switched off. Nothing was queued or
+        during a maintenance step, or a schedule resume while scheduled scans are not available. Nothing was queued or
         changed. Retry after `Retry-After` seconds with the same `Idempotency-Key`.
       headers:
         RateLimit-Limit:
