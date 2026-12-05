@@ -121,7 +121,7 @@ describe("callTool", () => {
   it("sends an Idempotency-Key, given or derived, and the derived one is stable", async () => {
     const t = byName("trigger_warm_run");
     const f = vi.fn(async () => json(202, { id: "run1" }));
-    const args: Record<string, unknown> = { confirm: true, body: { source: { type: "sitemap" } } };
+    const args: Record<string, unknown> = { confirm: true, body: { source: { type: "sitemap", sitemap_id: "5f0c1c1e-2f64-4a43-9a55-0f6a2f1d9b10" } } };
     for (const p of t.pathParams) args[p] = "s1";
     await callTool(t, { ...args, idempotency_key: "mine" }, cfg, f as any);
     await callTool(t, args, cfg, f as any);
