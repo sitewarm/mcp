@@ -103,8 +103,12 @@ export function buildTools(spec: Json, allow: Allowlist): ToolDef[] {
             type: "string",
             minLength: 1,
             maxLength: 255,
+            // The spec: 1 to 255 printable ASCII characters without spaces.
+            pattern: "^[\\x21-\\x7e]+$",
             description:
-              "Unique value for this request. Repeating the call with the same value never repeats the action. If you omit it, a key derived from the arguments is used for 10 minutes.",
+              p.required
+                ? "Unique value for this request (1 to 255 printable ASCII characters, no spaces). Repeating the call with the same value never repeats the action. If you omit it, a key derived from the arguments is used for 10 minutes."
+                : "Optional unique value for this request (1 to 255 printable ASCII characters, no spaces). If you omit it, none is sent.",
           };
           if (p.required) required.push("idempotency_key");
         }

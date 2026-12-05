@@ -1,0 +1,23 @@
+{
+  "createSite": "Site setup and verification are a human decision; the MCP only works with sites that already exist.",
+  "updateSite": "Changes what and how a site is scanned; left to people.",
+  "deleteSite": "Destructive and not needed by an agent.",
+  "createSitemap": "Site configuration; left to people.",
+  "deleteSitemap": "Site configuration; left to people.",
+  "createUrlSet": "Site configuration; a warm run can take its own URL list instead.",
+  "replaceUrlSet": "Site configuration; left to people.",
+  "deleteUrlSet": "Site configuration; left to people.",
+  "listWebhooks": "Webhook endpoints are outbound delivery configuration; kept off the agent surface with the rest of the webhook operations.",
+  "getWebhook": "See listWebhooks.",
+  "createWebhook": "Creates an outbound data path and returns a signing secret; never exposed to an agent.",
+  "updateWebhook": "Changes where data is sent; never exposed to an agent.",
+  "deleteWebhook": "See listWebhooks.",
+  "rotateWebhookSecret": "Returns a signing secret; never exposed to an agent.",
+  "createApiKey": "Returns a secret once and widens access; credentials are created by people, not through an agent.",
+  "revokeApiKey": "An agent could lock out its own key or others; left to people.",
+  "onWarmRunCompleted": "Webhook payload description (sent by the service), not an operation a client calls.",
+  "onWarmRunCanceled": "Webhook payload description (sent by the service), not an operation a client calls.",
+  "onSiteVerificationChanged": "Webhook payload description (sent by the service), not an operation a client calls.",
+  "createSchedule": "Not available in v1: the API always answers 403 not-entitled. A site has one default schedule; use update_schedule to pause or resume it.",
+  "deleteSchedule": "Not available in v1: the API always answers 403 not-entitled. A site has one default schedule; use update_schedule to pause or resume it."
+}

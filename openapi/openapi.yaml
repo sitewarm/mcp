@@ -11,20 +11,19 @@ info:
 
     A **site** is one hostname. A **vantage
     point** is the place a run's requests are sent from (`region` is an attribute of it). The
-    **cache status** of a URL is one of the normalized states in `CacheState`; `GET` results also carry
-    the raw CDN header value untouched in `cdn_cache_header`. Indexability is a separate field, never a
-    cache state.
+    **cache status** of a URL is one of the normalized states in `CacheState`. Indexability is a
+    separate field, never a cache state.
 
     ## Conventions
 
-    - **Versioning.** The base path is `/v1`. Breaking changes need a new major path.
+    - **Versioning.** The base path is `/api/v1` (see `servers`). Breaking changes need a new major path.
     - **Authentication.** Every operation takes a scoped API key as a bearer token
       (`Authorization: Bearer <key>`). Session cookies are never accepted. Each operation lists the
       scope it needs. A request for a resource of another organization returns `404`, not `403`.
     - **Idempotency.** Send `Idempotency-Key` on `POST`. Repeating a request with the same key and the
       same body returns the first response and sets `Idempotent-Replayed: true`. The same key with a
-      different body is a `409` problem of type `idempotency-key-reused`. The warm-run trigger requires
-      the header; the other `POST` operations accept it.
+      different body is a `409` problem of type `idempotency-key-reused`. The warm-run trigger, the URL
+      re-scan and `createApiKey` require the header; the other `POST` operations accept it.
     - **Pagination.** Lists use opaque cursors: pass `cursor` from `page.next_cursor` of the previous
       page. Clients must not parse cursors.
     - **Errors.** Every error is `application/problem+json` as in RFC 9457. The `type` member is a URI
@@ -34,6 +33,9 @@ info:
     - **Async work.** Starting a warm run answers `202 Accepted` with a `Location` header pointing at
       the warm-run resource, which is the status resource to poll. Cancelling is also asynchronous.
     - **Webhooks.** Events are delivered with an HMAC-SHA256 signature, see the `webhooks` section.
+    - **Declared but not returned yet.** Some members and filters are declared for later engine and service
+      releases. Where a description says "Not returned yet" the service omits the member (or sends `null`);
+      where it says "Not supported yet" the service rejects the input. Clients must tolerate their absence.
     - **Time and ids.** Timestamps are RFC 3339 UTC. Ids are opaque strings. Durations are strings
       such as `10s` or `5m`, as in the CLI.
     - **Sensitive data.** The API never returns `Cookie`, `Set-Cookie` or `Authorization` values from a
@@ -51,7 +53,6 @@ servers:
   - url: /api/v1
     description: |
       Relative to the host that serves the API.
-
 tags:
   - name: Sites
     description: Hostnames the organization owns, and their sitemaps and URL sets.
@@ -65,6 +66,8 @@ tags:
     description: Outbound event subscriptions signed with HMAC.
   - name: API keys
     description: Scoped credentials for this API.
+  - name: Usage
+    description: What the organization used in its current billing period.
 security:
   - ApiKey: []
 paths:
@@ -228,10 +231,13 @@ paths:
     delete:
       operationId: deleteSite
       summary: Delete a site and its history
-      description: Deletes the site, its sitemaps, URL sets, schedules and stored results.
+      description: |
+        Deletes the site, its sitemaps, URL sets, schedules and stored results. Needs `sites:delete`,
+        which `sites:write` does not imply. A site with a queued or running warm run answers `409`
+        (`conflict`): cancel the run first.
       tags: [Sites]
       security:
-        - ApiKey: [sites:write]
+        - ApiKey: [sites:delete]
       responses:
         '204':
           description: The site was deleted.
@@ -248,6 +254,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -293,7 +301,13 @@ paths:
     post:
       operationId: createSitemap
       summary: Register a sitemap
-      description: The sitemap URL must be on the site's hostname. Sitemap indexes and `.gz` files are accepted.
+      description: |
+        The sitemap URL must be `https` and on the site's hostname (a `www` or apex variant of the
+        verified hostname is accepted). The query string is kept and the fragment is dropped;
+        credentials, other ports and `.gz` URLs are refused. The URL is not fetched when it is
+        registered; it is fetched by the run. A site that is not verified answers `409`
+        (`site-not-verified`), and so does a sitemap that is already registered (`conflict`). A site
+        that already has ten sitemaps answers `422` (`quota-exceeded`, limit `sitemaps`).
       tags: [Sites]
       security:
         - ApiKey: [sites:write]
@@ -395,8 +409,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -445,6 +457,10 @@ paths:
     post:
       operationId: createUrlSet
       summary: Create a URL set
+      description: |
+        A name already used on the site answers `409` (`conflict`), a site that is not verified
+        answers `409` (`site-not-verified`), and a site with twenty URL sets answers `422`
+        (`quota-exceeded`, limit `url_sets`).
       tags: [Sites]
       security:
         - ApiKey: [sites:write]
@@ -527,6 +543,10 @@ paths:
     put:
       operationId: replaceUrlSet
       summary: Replace a URL set
+      description: |
+        Replaces the name and the whole list in one step; a run never sees a half-replaced set. A
+        name used by another set of the site answers `409` (`conflict`), and a site that is not
+        verified answers `409` (`site-not-verified`).
       tags: [Sites]
       security:
         - ApiKey: [sites:write]
@@ -558,6 +578,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
         '429':
@@ -586,8 +608,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -651,21 +671,29 @@ paths:
         The run is rejected if the site is not verified (`site-not-verified`), is paused (`site-paused`),
         or the organization is over a limit (`quota-exceeded`).
 
-        `source` may be omitted: the run then warms the URLs of the site's discovered sitemaps
-        (`robots.txt` and `/sitemap.xml`). In the current implementation `source` of type `sitemap` or
-        `url_set`, `vantage_point_ids` and every option other than `top` and `fail_on` answer `422`
-        (`validation-failed`) with a JSON Pointer; they are never ignored silently. Only one run per
-        site may be queued or running (`conflict`).
+        The request body is optional: an empty body (with no `Content-Type`) is the same as `{}`. A
+        non-empty body must be `application/json`. `source` may be omitted: the run then warms the URLs of the site's discovered sitemaps
+        (`robots.txt` and `/sitemap.xml`). A `source` of type `sitemap` warms that registered sitemap of the same site; an id that
+        does not exist, or belongs to another site, answers `404`. `source` of type `url_set` with `urls` warms exactly that
+        list, in order: up to 500 distinct pages (the body may hold up to 2000 entries and 256 KiB) as absolute `http(s)` URLs on the site's own hostname (the `www.` variant
+        counts as the same host), no credentials and no port. The query string and the fragment of each
+        URL are dropped, and two URLs with the same path are one. A URL that is on another host, or not
+        a URL, fails the whole request with `422` (`validation-failed`) naming `urls[i]`; more distinct
+        pages than the plan allows is `422` `quota-exceeded` with `limit: urls`. A list from the discovered sitemaps or from a
+        registered sitemap is checked against the site's `robots.txt` (a site whose `robots.txt` cannot be read answers `503`);
+        a list sent in `urls` is not fetched at queue time, the engine applies `robots.txt` when it scans (`skipped-robots`). A run from `urls` is not a daily re-scan: it is not counted in the daily re-scan quota of `rescanUrl` and the panel, even for a single URL; it spends only the monthly warm-request allowance and the per-site hourly run limit. In the current implementation `url_set_id` (a stored URL set is not run by id),
+        `vantage_point_ids` and every option other than `top` and `fail_on` answer `422` (`validation-failed`) with a JSON Pointer;
+        they are never ignored silently. Only one run per site may be queued or running (`conflict`). A run from a list
+        counts as one warm run and its observations count as warm requests, like any other run.
 
         `Idempotency-Key` is required: a retried trigger from CI must not start a second run.
-
       tags: [Warm runs]
       security:
         - ApiKey: [warm-runs:write]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKeyRequired'
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -676,7 +704,7 @@ paths:
                 value:
                   source:
                     type: sitemap
-                    sitemap_id: sm_example
+                    sitemap_id: 5f0c1c1e-2f64-4a43-9a55-0f6a2f1d9b10
                   deployment:
                     id: deploy-1234
                     environment: production
@@ -719,6 +747,107 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          description: |
+            Nothing was started and nothing was counted against the plan's warm requests. Either the site's `robots.txt` could not
+            be read (`robots-unavailable`; the attempt still counts against the per-site hourly run budget, `rate-limited`, so do not
+            retry in a tight loop; a site whose `robots.txt` cannot be read is never scanned; retry after `Retry-After` seconds, once
+            `https://<site>/robots.txt` loads), or the run kind is temporarily unavailable on the server (`service-unavailable`).
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /sites/{siteId}/url-rescans:
+    parameters:
+      - $ref: '#/components/parameters/SiteId'
+    post:
+      operationId: rescanUrl
+      summary: Re-scan one known URL of a site
+      description: |
+        Queues a warm run of exactly one page and answers `202` with the run (`Location` is its status
+        resource, `getWarmRun`). The page is named by `url` and must be a page of the site that an
+        earlier run already observed; any other page, a page of another site or organization, and an
+        unknown site answer the same `404`. The page is always fetched as `https://<site hostname><path>`.
+
+        A re-scan uses the same **daily quota as the panel**: at most 20 re-scans per URL and 100 per
+        organization per UTC day (the figures are configuration; `daily_limit` in the error says the
+        current ones). A re-scan started here and one started in the panel share the counters. At
+        the limit the answer is `429` `rescan-limit-reached` with `scope` (`url` or `org`; `url` wins),
+        `daily_limit` and `resets_at` (the next 00:00 UTC); `Retry-After` is the seconds until then.
+        A refused call uses no quota, and a cancelled run does not give its re-scan back. Calls are also
+        paced by the per-site hourly re-scan limit (`429` `rate-limited` with `Retry-After`), which a
+        daily refusal does not spend.
+
+        The site must be verified (`site-not-verified`) and not paused (`site-paused`), only one run
+        per site may be queued or running (`conflict`), and the monthly warm-request allowance must
+        not be used up (`quota-exceeded`, limit `warm_requests`). `503` means re-scans are
+        unavailable for a moment; nothing was queued or counted.
+
+        `Idempotency-Key` is required: a retry after a lost response must not take a second slot. A
+        refused call is not recorded, so it may be retried with the same key.
+      tags: [Warm runs]
+      security:
+        - ApiKey: [warm-runs:write]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UrlRescanCreate'
+            examples:
+              pricing:
+                summary: Re-scan the pricing page
+                value:
+                  url: https://example.com/pricing
+      responses:
+        '202':
+          description: The re-scan was accepted and queued.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+            Location:
+              $ref: '#/components/headers/Location'
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WarmRun'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRescans'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /warm-runs/{runId}:
     parameters:
       - $ref: '#/components/parameters/RunId'
@@ -764,9 +893,21 @@ paths:
       operationId: cancelWarmRun
       summary: Cancel a warm run
       description: |
-        Asks the vantage points to stop. URLs not requested yet are recorded as `incomplete`. Answers
-        `202`; the run becomes `canceled` once every vantage point has stopped. Cancelling a run that is
-        already `completed` or `canceled` is a no-op that returns `202` with the current state.
+        Asks the vantage points to stop. Answers `202` (the stop is asynchronous): a `queued` or
+        `running` run becomes `canceled` at once, which is its final state, and a worker that is still
+        fetching URLs stops shortly afterwards (within about a minute). Results written before the cancel stay; none are written after it, so a `canceled`
+        run holds partial results and has no `outcome`. A cancelled run carries the observations
+        recorded before the cancel; URLs not reached have no record. A later version will report how
+        many URLs were observed and how many were requested (an upper bound for sitemap runs); these
+        counts are not in the response yet. Cancelling a run that is already `completed`,
+        `failed` or `canceled` is a no-op that returns `202` with the current state. Cancelling does
+        not give back warm requests already used. `Location` is the URL of the status resource of the
+        same run (`getWarmRun`, as for `createWarmRun`) and `Retry-After` is `5`, the polling delay
+        `getWarmRun` suggests.
+
+        `Idempotency-Key` is optional here. A malformed key (not 1 to 255 printable ASCII characters
+        without spaces) answers `400` (`invalid-request`). A request that repeats a key whose first
+        request is still being processed answers `409` (`conflict`); retry shortly with the same key.
       tags: [Warm runs]
       security:
         - ApiKey: [warm-runs:write]
@@ -792,12 +933,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WarmRun'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -810,7 +955,8 @@ paths:
       summary: List per-URL results of a warm run
       description: |
         One result per URL, profile and vantage point. Results of a run that is still in progress are
-        partial and may change until the run is `completed`.
+        partial and may change until the run is `completed`. Results are deleted after the retention
+        window (90 days by default); the run itself stays, and its results answer `410` (`gone`).
       tags: [Warm runs]
       security:
         - ApiKey: [warm-runs:read]
@@ -840,7 +986,9 @@ paths:
             format: uri
         - name: route_group
           in: query
-          description: Only results in this route group.
+          description: |
+            Not supported yet: any value answers `400` (`invalid-request`), because route groups are
+            not reported for these runs.
           schema:
             type: string
       responses:
@@ -865,6 +1013,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -875,7 +1025,10 @@ paths:
     get:
       operationId: listCacheStatusReports
       summary: List cache status reports of a site
-      description: One report per completed warm run, newest first.
+      description: |
+        One report per completed warm run, newest first. The report `id` is the id of the warm run it
+        summarizes. A run whose results were deleted after the retention window still appears here and
+        answers `410` on `getCacheStatusReport`.
       tags: [Cache status reports]
       security:
         - ApiKey: [cache-reports:read]
@@ -919,6 +1072,10 @@ paths:
     get:
       operationId: getCacheStatusReport
       summary: Get a cache status report
+      description: |
+        The report of a completed warm run (its `id` is the warm run id): one cell per route group and vantage
+        point, counted from the run's results. At most 10 route groups are returned; the rest are folded into one
+        `other` group. Route groups are grouped by path shape for this report; they are not the engine's route templates.
       tags: [Cache status reports]
       security:
         - ApiKey: [cache-reports:read]
@@ -942,6 +1099,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -986,8 +1145,12 @@ paths:
           $ref: '#/components/responses/InternalError'
     post:
       operationId: createSchedule
-      summary: Create a schedule
-      description: The cadence is validated against the organization's limits (`quota-exceeded`).
+      summary: Create a schedule (not available in v1)
+      description: |
+        Not available in v1. A site has one default daily schedule that the service creates itself, so there is
+        nothing to create. The call is refused with `403` `not-entitled` (never retried by the SDK) once the site is
+        known to the key's organization; a site of another organization or an unknown site is `404`, as everywhere.
+        The body is not read.
       tags: [Schedules]
       security:
         - ApiKey: [schedules:write]
@@ -1000,35 +1163,12 @@ paths:
             schema:
               $ref: '#/components/schemas/ScheduleCreate'
       responses:
-        '201':
-          description: The schedule was created.
-          headers:
-            RateLimit-Limit:
-              $ref: '#/components/headers/RateLimit-Limit'
-            RateLimit-Remaining:
-              $ref: '#/components/headers/RateLimit-Remaining'
-            RateLimit-Reset:
-              $ref: '#/components/headers/RateLimit-Reset'
-            Location:
-              $ref: '#/components/headers/Location'
-            Idempotent-Replayed:
-              $ref: '#/components/headers/IdempotentReplayed'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Schedule'
-        '400':
-          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/Unprocessable'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -1069,9 +1209,21 @@ paths:
     patch:
       operationId: updateSchedule
       summary: Update a schedule
+      description: |
+        In v1 only `enabled` can be changed: `false` pauses the schedule, `true` resumes it. A key cannot change
+        the frequency (that is chosen in the panel by an organization admin): a `cadence` other than the schedule's
+        current one is refused with `422` `quota-exceeded` (`limit: cadence`), and `source` and `options` are not
+        accepted (`422`). A key resumes only a pause that an API key placed: a pause made in the panel by a person,
+        a pause by sitewarm support and the pause sitewarm set after repeated robots.txt refusals are all refused
+        (`409` `conflict`; resume them in the panel). Asking to
+        resume a schedule that is already running answers `200` with it unchanged. A resume of a paused schedule
+        answers `503` while scheduled scans are not available. `Idempotency-Key` is optional: a replay of the
+        same body returns the first answer; a pause or resume is also safe to repeat without it.
       tags: [Schedules]
       security:
         - ApiKey: [schedules:write]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -1100,28 +1252,27 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     delete:
       operationId: deleteSchedule
-      summary: Delete a schedule
+      summary: Delete a schedule (not available in v1)
+      description: |
+        Not available in v1. The default daily schedule of a site cannot be deleted; pause it with `updateSchedule`
+        (`enabled: false`) instead. The call is refused with `403` `not-entitled` (never retried by the SDK) once the
+        schedule is known to the key's organization; any other schedule is `404`.
       tags: [Schedules]
       security:
         - ApiKey: [schedules:write]
       responses:
-        '204':
-          description: The schedule was deleted. Runs already started are not affected.
-          headers:
-            RateLimit-Limit:
-              $ref: '#/components/headers/RateLimit-Limit'
-            RateLimit-Remaining:
-              $ref: '#/components/headers/RateLimit-Remaining'
-            RateLimit-Reset:
-              $ref: '#/components/headers/RateLimit-Reset'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1215,6 +1366,8 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/WebhookSecretUnavailable'
   /webhooks/{webhookId}:
     parameters:
       - $ref: '#/components/parameters/WebhookId'
@@ -1343,16 +1496,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebhookWithSecret'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/WebhookSecretUnavailable'
   /api-keys:
     get:
       operationId: listApiKeys
@@ -1391,16 +1550,30 @@ paths:
       operationId: createApiKey
       summary: Create an API key
       description: |
-        The key secret is returned once, in this response. The scopes of the new key must be a subset of
-        the scopes of the calling key (`scope-not-allowed` otherwise). If the calling key has an
-        `expires_at`, the new key must set `expires_at` no later than it (`scope-not-allowed` otherwise):
-        a key cannot mint a credential that outlives itself. The first key of an organization is created
-        in the panel, not through this API.
+        The secret is returned once, in the first response. Keep it: it is stored only as a hash and
+        cannot be read again. A replay of the same `Idempotency-Key` returns the same key (same `id`)
+        without a second key and **without the `secret`**: if you lost the first response, revoke that
+        key and create another with a new `Idempotency-Key`.
+
+        A key can only create keys with scopes it holds itself, and that do not outlive it. A request for a
+        scope the calling key lacks, or an `expires_at` later than the calling key's own, is `403`
+        (`scope-not-allowed`). If `expires_at` is omitted the new key expires in 90 days (or when the
+        calling key does, if sooner); `null` means it never expires and is accepted only from a key that
+        never expires. Creating keys needs a paid plan and counts against the plan's active-key cap, exactly
+        as in the panel. `site_ids` is not supported yet: any value other than `null` is `422`.
+
+        A key created through the API cannot hold `api-keys:write` (`422`, pointer `/scopes`): create such
+        a key in the panel. An organization can create at most 10 keys per hour through the API (revoked
+        ones count); beyond that the answer is `429` `rate-limited` with `Retry-After`. If the key
+        is revoked afterwards, replaying the recorded request answers `409` `conflict`, never a `201`.
+
+        This operation may not be available yet; when it is not, it answers `404` like an
+        operation that does not exist. The first key of an organization is created in the panel.
       tags: [API keys]
       security:
         - ApiKey: [api-keys:write]
       parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
       requestBody:
         required: true
         content:
@@ -1409,7 +1582,7 @@ paths:
               $ref: '#/components/schemas/ApiKeyCreate'
       responses:
         '201':
-          description: The key was created.
+          description: The key was created. The `secret` is present in this first response only.
           headers:
             RateLimit-Limit:
               $ref: '#/components/headers/RateLimit-Limit'
@@ -1445,12 +1618,17 @@ paths:
     get:
       operationId: getApiKey
       summary: Get an API key
+      description: |
+        Returns the key's metadata. The secret is never returned. A revoked key, a key of another
+        organization and an id that does not exist all answer the same `404`. An expired key is returned
+        with its `expires_at`. When the operation is not available it answers `404` for every id, without
+        `RateLimit-*` headers.
       tags: [API keys]
       security:
         - ApiKey: [api-keys:read]
       responses:
         '200':
-          description: The key metadata.
+          description: The key.
           headers:
             RateLimit-Limit:
               $ref: '#/components/headers/RateLimit-Limit'
@@ -1475,7 +1653,12 @@ paths:
     delete:
       operationId: revokeApiKey
       summary: Revoke an API key
-      description: Revocation is immediate and permanent. A key can revoke itself.
+      description: |
+        Revocation is immediate and permanent. A key can revoke itself, but only by sending its own id;
+        the next request with it answers `401`. Revoking a key does not revoke the keys it created. A key
+        that is already revoked, a key of another organization, a key whose scopes the calling key does
+        not hold in full, and an id that does not exist all answer the same `404`. While the operation is
+        off it answers `404` for every id, before authentication and without `RateLimit-*` headers.
       tags: [API keys]
       security:
         - ApiKey: [api-keys:write]
@@ -1499,6 +1682,73 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+  /usage:
+    get:
+      operationId: getUsage
+      summary: Get usage for the current billing period
+      description: |
+        The organization's figures for its current billing period: warm requests against the plan cap, URLs
+        warmed, cache hits and misses, and API calls. Use it before `createWarmRun` to stop a pipeline before it
+        reaches the cap instead of meeting a `quota-exceeded` problem.
+
+        **Warm requests include verification requests:** every request we send to your site counts toward your
+        monthly allowance. `used` is the same count the plan cap is checked against. `limit` and `remaining` are
+        `null` when the organization has no plan cap.
+
+        `urls_warmed` counts a URL once per run, whatever the profiles and regions. `cache_hits` and `cache_misses`
+        count requests with that cache state, so with other states (for example `expired` or `bypass`) they can
+        add up to less than `warm_requests.used`. A ratio is up to the caller: divide hits by hits plus misses
+        over the sums, never average hourly ratios.
+
+        `api_calls` counts authenticated requests to this API that passed the rate limit, whatever their status.
+        It has hour granularity: it sums whole UTC hours, from the hour that contains `period.start` up to, not
+        including, the hour that contains `period.end`. It is a lower bound: a count that could not be written is
+        lost, and `0` can also mean the figure is not available yet. It is never used to enforce a limit or to bill.
+
+        Figures that cannot be read answer `503`, never `0`. The warm figures lag a run that is still being
+        ingested.
+      tags: [Usage]
+      security:
+        - ApiKey: [warm-runs:read]
+      responses:
+        '200':
+          description: The usage of the current billing period.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Usage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          description: |
+            The figures cannot be read right now (`service-unavailable`). Nothing is guessed: no zeros are
+            returned. Retry after `Retry-After` seconds.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 webhooks:
   warmRunCompleted:
     post:
@@ -1573,7 +1823,7 @@ components:
       description: |
         A scoped API key sent as `Authorization: Bearer <key>`. Operations name the scope they need in
         their `security` requirement. Session cookies are not accepted. Scopes:
-        `sites:read`, `sites:write`, `warm-runs:read`, `warm-runs:write`, `cache-reports:read`,
+        `sites:read`, `sites:write`, `sites:delete`, `warm-runs:read`, `warm-runs:write`, `cache-reports:read`,
         `schedules:read`, `schedules:write`, `webhooks:read`, `webhooks:write`, `api-keys:read`,
         `api-keys:write`.
   parameters:
@@ -1588,7 +1838,6 @@ components:
       in: query
       description: |
         Maximum number of items in the page. The server may return fewer. Default 20, maximum 100.
-
       schema:
         type: integer
         minimum: 1
@@ -1600,7 +1849,8 @@ components:
       required: false
       description: |
         Client-chosen unique value for this request (a random UUID is a good choice). A retry with the
-        same key and body returns the first response.
+        same key and body returns the first response. 1 to 255 printable ASCII characters without
+        spaces; any other value answers `400` (`invalid-request`).
       schema:
         type: string
         minLength: 1
@@ -1611,7 +1861,8 @@ components:
       required: true
       description: |
         Client-chosen unique value for this request (a random UUID is a good choice). A retry with the
-        same key and body returns the first response and does not start a second run.
+        same key and body returns the first response and does not start a second run. 1 to 255
+        printable ASCII characters without spaces; any other value answers `400` (`invalid-request`).
       schema:
         type: string
         minLength: 1
@@ -1635,12 +1886,14 @@ components:
       required: true
       schema:
         type: string
+        format: uuid
     UrlSetId:
       name: urlSetId
       in: path
       required: true
       schema:
         type: string
+        format: uuid
     RunId:
       name: runId
       in: path
@@ -1740,6 +1993,19 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    Gone:
+      description: The run exists, but its results were deleted after the retention window (`gone`).
+      headers:
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimit-Limit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimit-Remaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimit-Reset'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     NotFound:
       description: The resource does not exist or belongs to another organization (`not-found`).
       headers:
@@ -1791,6 +2057,71 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    ServiceUnavailable:
+      description: |
+        The service cannot start this kind of run right now (`service-unavailable`), for example runs from a URL set
+        during a maintenance step, or a schedule resume while scheduled scans are not available. Nothing was queued or
+        changed. Retry after `Retry-After` seconds with the same `Idempotency-Key`.
+      headers:
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimit-Limit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimit-Remaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimit-Reset'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    WebhookSecretUnavailable:
+      description: |
+        The service cannot create signing secrets right now (`service-unavailable`). Nothing was created or changed.
+        Retry after `Retry-After` seconds with the same `Idempotency-Key`.
+      headers:
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimit-Limit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimit-Remaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimit-Reset'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    TooManyRescans:
+      description: |
+        Either a rate limit (`rate-limited`: the API limit or the hourly re-scan limit of the site) or the
+        daily re-scan quota (`rescan-limit-reached`, with `scope`, `daily_limit` and `resets_at`). Wait
+        for `Retry-After` seconds; for the daily quota that is the time until `resets_at`.
+      headers:
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimit-Limit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimit-Remaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimit-Reset'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            dailyUrlLimit:
+              summary: The URL was re-scanned 20 times today
+              value:
+                type: /problems/rescan-limit-reached
+                code: rescan-limit-reached
+                title: Daily re-scan limit reached
+                status: 429
+                detail: This URL reached its daily re-scan limit (20). It resets at 00:00 UTC.
+                scope: url
+                daily_limit: 20
+                resets_at: '2026-10-29T00:00:00.000Z'
     TooManyRequests:
       description: Rate limit reached (`rate-limited`). Wait for `Retry-After` seconds.
       headers:
@@ -1833,7 +2164,10 @@ components:
           format: uri-reference
         errors:
           type: array
-          description: Field errors, present for `validation-failed` and `invalid-request`.
+          description: |
+            Field errors, present for `validation-failed` caused by the request body. `invalid-request`
+            never has `errors`: its `detail` says what is wrong. A `422` raised by a service rule
+            (for example a limit) has no `errors` either.
           items:
             type: object
             required: [pointer, detail]
@@ -1846,9 +2180,26 @@ components:
         limit:
           type: string
           description: For `quota-exceeded`, the name of the limit that was reached (for example `sites`).
-        plan:
+        current:
+          type: integer
+          description: |
+            For `quota-exceeded` of a numeric plan limit (`sites`, `urls`, `warm_requests`), what the organization has or asked for (sites,
+            URLs in the list, warm requests used this period). Sent only when the service enforces plan limits. The plan is not a member:
+            `detail` can name it.
+        max:
+          type: integer
+          description: For `quota-exceeded` with `current`, the plan's value for `limit`. Sent only when the service enforces plan limits.
+        scope:
           type: string
-          description: For `quota-exceeded`, the organization's plan as an opaque label.
+          enum: [url, org]
+          description: For `rescan-limit-reached`, which daily cap was reached. `url` wins when both apply.
+        daily_limit:
+          type: integer
+          description: For `rescan-limit-reached`, the cap that was reached (re-scans per UTC day for that scope).
+        resets_at:
+          type: string
+          format: date-time
+          description: For `rescan-limit-reached`, the next 00:00 UTC, when the daily counters start again.
       additionalProperties: true
     ProblemType:
       type: string
@@ -1863,11 +2214,15 @@ components:
         - scope-not-allowed
         - not-entitled
         - not-found
+        - gone
         - conflict
         - site-not-verified
         - site-paused
         - quota-exceeded
+        - rescan-limit-reached
         - rate-limited
+        - robots-unavailable
+        - service-unavailable
         - internal-error
     PageInfo:
       type: object
@@ -1883,6 +2238,7 @@ components:
       enum:
         - sites:read
         - sites:write
+        - sites:delete
         - warm-runs:read
         - warm-runs:write
         - cache-reports:read
@@ -1917,7 +2273,8 @@ components:
     FailOnToken:
       description: |
         A value accepted by the engine's `--fail-on`: any cache state, or an indexability token.
-        `noindex` also fails on `indexability-error`.
+        `indexability-error` is not an accepted token. `indexability-inconclusive` is accepted, but the
+        service cannot evaluate it from stored data yet and never reports it as matching.
       anyOf:
         - $ref: '#/components/schemas/CacheState'
         - type: string
@@ -1928,7 +2285,6 @@ components:
       type: string
       description: |
         Why a state is `unknown`.
-
       enum:
         - cdn-hidden
         - region-unavailable
@@ -1939,7 +2295,9 @@ components:
         finding:
           type: [string, 'null']
           enum: [noindex, indexability-error, indexability-inconclusive, null]
-          description: The engine's finding; null when none was reported.
+          description: |
+            The engine's finding; null when none was reported. Today the service returns only `noindex`
+            or `null`; the other values are declared for later releases.
         meta_robots:
           type: [string, 'null']
         x_robots_tag:
@@ -1951,7 +2309,6 @@ components:
       description: |
         Lifecycle of a run. Whether the run passed is `outcome`, not the status. `failed` means the
         run itself broke (see `error_code`); it is never a verdict about the site.
-
       enum: [queued, running, completed, canceled, failed]
     TriggerType:
       type: string
@@ -1964,6 +2321,7 @@ components:
           $ref: '#/components/schemas/TriggerType'
         schedule_id:
           type: [string, 'null']
+          description: Not returned yet; always null.
         api_key_id:
           type: [string, 'null']
     Deployment:
@@ -2004,10 +2362,9 @@ components:
           type: boolean
           description: |
             Read-only here. A paused site gets no new jobs. Omitted until sites can be paused.
-
         settings:
           $ref: '#/components/schemas/SiteSettings'
-          description: Omitted until site settings are stored.
+          description: Always present; `device_variants` is `false` until the operator declares it.
         created_at:
           type: string
           format: date-time
@@ -2025,7 +2382,9 @@ components:
       properties:
         hostname:
           type: string
+          description: A hostname or a site address, at most 300 characters (longer answers `422`).
         settings:
+          description: Not supported yet. Any `settings` member answers `422` (`validation-failed`).
           $ref: '#/components/schemas/SiteSettings'
     SiteUpdate:
       type: object
@@ -2048,6 +2407,7 @@ components:
       properties:
         id:
           type: string
+          format: uuid
         site_id:
           type: string
         url:
@@ -2063,6 +2423,22 @@ components:
         url:
           type: string
           format: uri
+    UrlRescanCreate:
+      type: object
+      additionalProperties: false
+      required: [url]
+      properties:
+        url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: |
+            Absolute URL of a page the site's earlier runs already observed, on the site's own host (its
+            `www.` twin is accepted). No query string and no fragment: they are not part of a URL's
+            identity and are rejected, never dropped. The address scanned is always
+            `https://<site hostname><path>`.
+          examples:
+            - https://example.com/pricing
     SitemapList:
       type: object
       required: [data, page]
@@ -2075,10 +2451,11 @@ components:
           $ref: '#/components/schemas/PageInfo'
     UrlSet:
       type: object
-      required: [id, site_id, name, url_count, created_at]
+      required: [id, site_id, name, url_count, created_at, updated_at]
       properties:
         id:
           type: string
+          format: uuid
         site_id:
           type: string
         name:
@@ -2088,11 +2465,15 @@ components:
           minimum: 0
         urls:
           type: array
-          description: The URLs in warming priority order. Returned by `getUrlSet`, omitted in lists.
+          description: |
+            The paths (with query) in warming priority order, as stored. Returned by `getUrlSet`,
+            omitted in lists and in the create and replace responses.
           items:
             type: string
-            format: uri
         created_at:
+          type: string
+          format: date-time
+        updated_at:
           type: string
           format: date-time
     UrlSetWrite:
@@ -2101,12 +2482,19 @@ components:
       properties:
         name:
           type: string
+          minLength: 1
+          maxLength: 80
         urls:
           type: array
-          description: Absolute URLs on the site's hostname, in priority order.
+          minItems: 1
+          maxItems: 50000
+          description: |
+            Paths on the site, in priority order, each starting with `/` (at most 2048 characters, no
+            query string or fragment). Absolute URLs on the site's own hostname are also accepted and
+            stored as paths. Duplicates are dropped, keeping the first. More than 50000 entries answer
+            `422` (`quota-exceeded`, limit `urls_per_set`); the request body is capped at 8 MiB (`400`, `invalid-request`).
           items:
             type: string
-            format: uri
     UrlSetList:
       type: object
       required: [data, page]
@@ -2125,14 +2513,26 @@ components:
           const: sitemap
         sitemap_id:
           type: string
+          format: uuid
     RunSourceUrlSet:
       type: object
-      required: [type, url_set_id]
+      description: |
+        Exactly one of `urls` (an inline list, supported) or `url_set_id` (a stored set, not supported yet: `422`).
+      required: [type]
       properties:
         type:
           const: url_set
+        urls:
+          type: array
+          minItems: 1
+          maxItems: 2000
+          description: Absolute URLs on the site's hostname, in priority order. At most 500 distinct pages and at most the plan's URL cap.
+          items:
+            type: string
+            maxLength: 2048
         url_set_id:
           type: string
+          description: Not supported yet (`422`).
     RunSource:
       description: Exactly one source of URLs per run, as in the engine.
       oneOf:
@@ -2191,7 +2591,6 @@ components:
             type: string
           description: |
             Restrict the run to these vantage points. Omitted means all the organization may use.
-
     EffectiveRunOptions:
       type: object
       description: |
@@ -2202,6 +2601,7 @@ components:
         top:
           type: [integer, 'null']
           minimum: 1
+          description: Not returned yet; the effective options hold only `fail_on`.
         fail_on:
           type: [array, 'null']
           description: The list in effect, or null while the engine default is not yet reported.
@@ -2251,6 +2651,7 @@ components:
           type: string
         region:
           type: string
+          description: Today this repeats `vantage_point_id`; the region name is not reported separately yet.
         status:
           $ref: '#/components/schemas/RunStatus'
         n:
@@ -2260,6 +2661,7 @@ components:
         counts:
           $ref: '#/components/schemas/StateCounts'
         unknown_reason:
+          description: Not returned yet.
           oneOf:
             - $ref: '#/components/schemas/UnknownReason'
             - type: 'null'
@@ -2280,6 +2682,7 @@ components:
             - $ref: '#/components/schemas/Deployment'
             - type: 'null'
         source:
+          description: Not returned yet. Runs always use the site's discovered sitemaps.
           $ref: '#/components/schemas/RunSource'
         options:
           $ref: '#/components/schemas/EffectiveRunOptions'
@@ -2287,7 +2690,10 @@ components:
           oneOf:
             - $ref: '#/components/schemas/Outcome'
             - type: 'null'
-          description: Null until the run is `completed`.
+          description: |
+            Null until the run is `completed`. It is also null on a completed run when the engine has
+            not reported the `fail_on` list it applied and at least one URL was verified (the server
+            does not invent a default).
         vantage_points:
           type: array
           items:
@@ -2298,6 +2704,7 @@ components:
         started_at:
           type: [string, 'null']
           format: date-time
+          description: Not returned yet; always null.
         finished_at:
           type: [string, 'null']
           format: date-time
@@ -2325,8 +2732,12 @@ components:
     Result:
       type: object
       description: |
-        What the engine observed for one URL and one profile at one vantage point. Fields marked
-        nullable depend on engine releases that may not be out yet.
+        What the engine observed for one URL and one profile at one vantage point. Today the service
+        returns `url`, `profile`, `vantage_point`, `final_state`, `http_status`, `pop`, `ttfb_ms` and,
+        when known, `indexability`. Not returned yet (absent, never `null`): `initial_state`,
+        `unknown_reason`, `cdn`, `cdn_cache_header`, `time_to_hit_ms`, `cache_control`, `age_seconds`,
+        `vary`, `route_group`, `cause`, `fix` and `error`. They depend on engine releases that are not
+        out yet.
       required: [url, final_state]
       properties:
         url:
@@ -2355,7 +2766,9 @@ components:
           description: Detected CDN, for example `cloudflare`.
         cdn_cache_header:
           type: [string, 'null']
-          description: Raw cache status header value as observed (for example `EXPIRED`), never normalized.
+          description: |
+            Not returned yet. Raw cache status header value as observed (for example `EXPIRED`), never
+            normalized.
         pop:
           type: [string, 'null']
           description: Point of presence when the CDN exposes it.
@@ -2378,7 +2791,8 @@ components:
             - type: 'null'
         route_group:
           type: [string, 'null']
-          description: Route template the URL belongs to (for example `/blog/*`).
+          description: |
+            Not returned yet. Route template the URL belongs to (for example `/blog/*`).
         cause:
           type: array
           description: Engine-provided causes for a non-`hit` state, citing observed headers. `Set-Cookie` values are redacted.
@@ -2466,7 +2880,9 @@ components:
           minimum: 1
     Schedule:
       type: object
-      required: [id, site_id, enabled, cadence, source, options, created_at]
+      description: |
+        The default schedule of a site: it scans the whole site on the frequency an organization admin chose in the panel.
+      required: [id, site_id, enabled, cadence, created_at]
       properties:
         id:
           type: string
@@ -2474,17 +2890,30 @@ components:
           type: string
         enabled:
           type: boolean
+          description: False while any pause is set (see `pause_reason`).
         cadence:
           $ref: '#/components/schemas/Cadence'
+        pause_reason:
+          type: [string, 'null']
+          enum: [customer, support, robots-disallowed, null]
+          description: |
+            Why the schedule is not enabled, or null. `customer` is a pause made by the organization (a key can
+            resume it only when a key placed it, not a pause made in the panel); `support` is a pause by sitewarm
+            support and `robots-disallowed` one sitewarm set after repeated robots.txt refusals (a key can lift neither). When several apply, the first of `support`,
+            `robots-disallowed`, `customer` is named.
         source:
           $ref: '#/components/schemas/RunSource'
+          description: Not returned yet. A schedule scans the whole site.
         options:
           $ref: '#/components/schemas/RunOptions'
+          description: Not returned yet.
         next_run_at:
           type: [string, 'null']
           format: date-time
+          description: The next run, or null while the schedule is not enabled.
         last_run_id:
           type: [string, 'null']
+          description: Not returned yet.
         created_at:
           type: string
           format: date-time
@@ -2505,12 +2934,16 @@ components:
       properties:
         enabled:
           type: boolean
+          description: "`false` pauses the schedule, `true` resumes it."
         cadence:
           $ref: '#/components/schemas/Cadence'
+          description: Accepted only when it equals the schedule's current cadence; any other value is `422`.
         source:
           $ref: '#/components/schemas/RunSource'
+          description: Not accepted in v1 (`422`).
         options:
           $ref: '#/components/schemas/RunOptions'
+          description: Not accepted in v1 (`422`).
     ScheduleList:
       type: object
       required: [data, page]
@@ -2662,7 +3095,6 @@ components:
           description: |
             If set, the key can only act on these sites. A site-restricted key cannot hold
             `webhooks:*` or `api-keys:*`. Null means all sites of the organization.
-
           items:
             type: string
         expires_at:
@@ -2678,29 +3110,96 @@ components:
       allOf:
         - $ref: '#/components/schemas/ApiKey'
         - type: object
-          required: [secret]
           properties:
             secret:
               type: string
-              description: The API key. Shown only in this response.
+              description: |
+                The key to send as `Authorization: Bearer <key>`. Present only in the first response to
+                `createApiKey`; absent from an idempotent replay and from every other response.
     ApiKeyCreate:
       type: object
       required: [name, scopes]
       properties:
         name:
           type: string
+          minLength: 1
+          maxLength: 80
         scopes:
           type: array
           minItems: 1
+          description: Only scopes the calling key holds.
           items:
             $ref: '#/components/schemas/Scope'
         site_ids:
           type: [array, 'null']
+          description: 'Not supported yet: any value other than `null` is rejected with `422`.'
           items:
             type: string
         expires_at:
           type: [string, 'null']
           format: date-time
+          description: |
+            Not later than the calling key's own expiry. Omitted: 90 days from now (or the calling key's
+            expiry, if sooner). `null`: never expires, accepted only from a key that never expires.
+    Usage:
+      type: object
+      description: The organization's usage of its current billing period.
+      required: [period, warm_requests, urls_warmed, cache_hits, cache_misses, api_calls]
+      properties:
+        period:
+          $ref: '#/components/schemas/UsagePeriod'
+        warm_requests:
+          $ref: '#/components/schemas/UsageWarmRequests'
+        urls_warmed:
+          type: integer
+          minimum: 0
+          description: Distinct URLs of the warm pass, counted once per run whatever the profiles and regions.
+        cache_hits:
+          type: integer
+          minimum: 0
+          description: Requests of the period whose cache state is `hit`.
+        cache_misses:
+          type: integer
+          minimum: 0
+          description: Requests of the period whose cache state is `miss`. Expired, bypass, stale and errors are not misses.
+        api_calls:
+          type: integer
+          minimum: 0
+          description: Authenticated requests to this API in the period that passed the rate limit, in whole UTC hours. A lower bound; `0` can also mean the figure is not available yet.
+    UsagePeriod:
+      type: object
+      required: [start, end, basis]
+      properties:
+        start:
+          type: string
+          format: date-time
+          description: Inclusive.
+        end:
+          type: string
+          format: date-time
+          description: Exclusive. The allowance renews here.
+        basis:
+          type: string
+          enum: [subscription, trial, calendar]
+          description: |
+            `subscription` is anchored on the billing period, `trial` is the whole trial and `calendar` is the
+            UTC calendar month (no subscription yet).
+    UsageWarmRequests:
+      type: object
+      required: [used, limit, remaining]
+      properties:
+        used:
+          type: integer
+          minimum: 0
+          description: Requests sent to your sites in the period, verification requests included.
+        limit:
+          type: [integer, 'null']
+          minimum: 0
+          description: The plan cap for the period; `null` when there is none.
+        remaining:
+          type: [integer, 'null']
+          minimum: 0
+          description: '`limit` minus `used`, never below 0; `null` when there is no cap.'
     ApiKeyList:
       type: object
       required: [data, page]
